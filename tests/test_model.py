@@ -62,6 +62,35 @@ def test_rollout_uses_same_head_as_actor():
     assert not head.merged
 
 
+def test_native_first_sync_loads_backbone_then_only_head(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import verl.workers.engine.fsdp.transformer_impl as fsdp
+
+    monkeypatch.setenv("HTRPO_FEATURES", str(tmp_path / "features.pt"))
+    monkeypatch.setattr(torch.distributed, "get_rank", lambda: 0)
+    monkeypatch.setattr(fsdp, "load_fsdp_model_to_gpu", lambda model: None)
+    monkeypatch.setattr(fsdp, "get_device_id", lambda: "cpu")
+    monkeypatch.setattr(fsdp, "log_gpu_memory_usage", lambda *args, **kwargs: None)
+    cfg = SimpleNamespace(lora={"fixed_output_features": True, "merge": True}, lora_rank=3)
+    engine = SimpleNamespace(model_config=cfg, _is_offload_param=False, _qat_enabled=False)
+    arch = (Qwen3Config, Qwen3ForCausalLM)
+    engine.module = fsdp.FSDPEngine._build_lora_module(engine, make_model(arch, tied=True))
+    head = engine.module.get_output_embeddings()
+    torch.testing.assert_close(torch.load(tmp_path / "features.pt", weights_only=True), head.lora_B["default"].weight)
+    rollout = make_model(arch, tied=False)
+    x = torch.tensor([[1, 5, 2]])
+    for initialized in (False, True):
+        set_nonzero_adapter(engine.module)
+        with torch.no_grad():
+            head.lora_A["default"].weight.mul_(2 if initialized else 1)
+        stream, _ = fsdp.FSDPEngine.get_per_tensor_param(engine, base_sync_done=initialized)
+        weights = dict(stream)
+        if initialized:
+            assert set(weights) == {"lm_head.weight"}
+        rollout.load_state_dict(weights, strict=not initialized)
+        torch.testing.assert_close(rollout(x).logits, engine.module.eval()(x).logits)
+
+
 @pytest.mark.parametrize("tied", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("rank", [3, 16])

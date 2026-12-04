@@ -6,6 +6,7 @@ hydra:
   searchpath: [pkg://verl.trainer.config]
 
 pilot_dir: /gscratch/scrubbed/artin/HTRPO/pilot
+model_revision: ea980cb0a6c2ae4b936e82123acc929f1cec04c1
 data:
   train_files: ${pilot_dir}/train.parquet
   val_files: ${pilot_dir}/math500.parquet
@@ -13,6 +14,8 @@ data:
   max_prompt_length: 1024
   max_response_length: 8192
   filter_overlong_prompts: true
+  apply_chat_template_kwargs:
+    chat_template: &prompt "{% for m in messages %}{{ m['content'] }}{% endfor %}{{ '\\n\\nSolution:\\n' }}"
 
 algorithm:
   adv_estimator: grpo
@@ -22,8 +25,8 @@ algorithm:
 
 actor_rollout_ref:
   model:
-    path: ${pilot_dir}/base
-    lora_adapter_path: ${pilot_dir}/adapter
+    path: Qwen/Qwen3-1.7B-Base
+    custom_chat_template: *prompt
     lora_rank: 16
     target_modules: [lm_head]
     lora: {fixed_output_features: true, merge: true}
@@ -42,19 +45,20 @@ actor_rollout_ref:
     name: vllm
     n: 8
     tensor_model_parallel_size: 1
-    load_format: safetensors
+    load_format: dummy
     layered_summon: true
     calculate_log_probs: true
     logprobs_mode: raw_logprobs
     engine_kwargs:
       vllm:
+        hf_overrides: {tie_word_embeddings: false}
         logits_processors: ["htrpo.processor:DesignProcessor"]
 
 ray_kwargs:
   ray_init:
     runtime_env:
       env_vars:
-        HTRPO_FEATURES: ${pilot_dir}/features.pt
+        HTRPO_FEATURES: ${trainer.default_local_dir}/features.pt
 
 trainer:
   use_legacy_worker_impl: disable

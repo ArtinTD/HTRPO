@@ -14,19 +14,13 @@ conda create -y -p /gscratch/cse/artin/envs/policy-po python=3.11 pip && conda a
 
 If that Python 3.11 environment already exists, activate it and run only the pip command. The requirements include the patched veRL wheel and a prebuilt FlashAttention wheel for Linux x86-64, CUDA 12, and PyTorch 2.8.
 
-Prepare the model and data once on CPU, with your usual Hugging Face cache exports:
+Inside your GPU allocation, with the Conda environment active and the usual Hugging Face cache exports, run:
 
 ```bash
-python -m htrpo.prepare_pilot /gscratch/scrubbed/artin/HTRPO/pilot
+python -m htrpo.train
 ```
 
-This writes the training and evaluation Parquet files, the Qwen base checkpoint and tokenizer, the initial adapter, and the token features used by the sampler. Skip this step if the prepared files are already there.
-
-Inside your GPU allocation, with the Conda environment active, run:
-
-```bash
-python -m verl.trainer.main_ppo --config-path "$PWD/config" --config-name ours
-```
+The launcher uses Hugging Face Hub for the pinned Qwen checkpoint and Datasets for MATH. Existing pilot Parquet files are reused; missing splits are formatted on first use. To use a local Qwen checkpoint, pass `actor_rollout_ref.model.path=/path/to/checkpoint`. The actor initializes the output adapter from the loaded model; the base checkpoint is not rewritten.
 
 ## What changes
 
