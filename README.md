@@ -6,7 +6,7 @@ Training uses the 5,586 level 3 through 5 problems in the MATH training split. E
 
 ## Run
 
-The pilot needs Linux x86-64, an NVIDIA GPU, and Python 3.11. From the repository directory, install the dependencies, including the patched veRL wheel, into a Python 3.11 environment:
+The pilot needs Linux x86-64, an NVIDIA GPU, the CUDA toolkit 12.8 or newer with `nvcc` on `PATH` (a prerequisite in veRL's installation guide), and Python 3.11. From the repository directory, install the dependencies, including the patched veRL wheel, into a Python 3.11 environment:
 
 ```bash
 python -m pip install -r requirements.txt
