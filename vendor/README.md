@@ -1,0 +1,1 @@
+The veRL wheel is a pure-Python build of upstream commit `bec9ef74768dd201881cd4e54cd0385e87caae27` (v0.7.1) with [the rollout patch](../verl-0.7.1.patch) applied. The local version suffix distinguishes it from upstream. The wheel includes veRL's Apache license and copyright notice.

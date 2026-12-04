@@ -6,19 +6,27 @@ Training uses the 5,586 level 3 through 5 problems in the MATH training split. E
 
 ## Run on Hyak
 
-From the repository directory, with the usual Hugging Face cache exports and Python 3.11, install into a fresh virtual environment and prepare the data and model on CPU:
+From the repository directory, create the Conda environment and install the dependencies:
 
 ```bash
-python3.11 -m venv .venv && source .venv/bin/activate && python -m pip install -r requirements-pilot.txt && git -C "$VIRTUAL_ENV/src/verl" apply "$PWD/verl-0.7.1.patch" && python -m pip install --no-build-isolation flash-attn==2.8.3 && python -m htrpo.prepare_pilot /gscratch/scrubbed/artin/HTRPO/pilot
+conda create -y -p /gscratch/cse/artin/envs/policy-po python=3.11 pip && conda activate /gscratch/cse/artin/envs/policy-po && python -m pip install -r requirements.txt
 ```
 
-Inside your GPU allocation, with the same environment activated, run:
+If that Python 3.11 environment already exists, activate it and run only the pip command. The requirements include the patched veRL wheel and a prebuilt FlashAttention wheel for Linux x86-64, CUDA 12, and PyTorch 2.8.
+
+Prepare the model and data once on CPU, with your usual Hugging Face cache exports:
+
+```bash
+python -m htrpo.prepare_pilot /gscratch/scrubbed/artin/HTRPO/pilot
+```
+
+This writes the training and evaluation Parquet files, the Qwen base checkpoint and tokenizer, the initial adapter, and the token features used by the sampler. Skip this step if the prepared files are already there.
+
+Inside your GPU allocation, with the Conda environment active, run:
 
 ```bash
 python -m verl.trainer.main_ppo --config-path "$PWD/config" --config-name ours
 ```
-
-If FlashAttention must be built from source, installation needs a CUDA toolkit compatible with the PyTorch 2.8 wheel.
 
 ## What changes
 
