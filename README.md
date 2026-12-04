@@ -6,13 +6,19 @@ Training uses the 5,586 level 3 through 5 problems in the MATH training split. E
 
 ## Run
 
-The pilot needs Linux x86-64 with glibc 2.28 or newer (`ldd --version`), an NVIDIA GPU, and Python 3.11. From the repository directory, install the dependencies into a Python 3.11 environment:
+The pilot needs Linux x86-64, an NVIDIA GPU, and Python 3.11. From the repository directory, install the dependencies, including the patched veRL wheel, into a Python 3.11 environment:
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-Besides this package, that installs the patched veRL wheel and FlashAttention 2.8.3, which veRL's actor needs: by default it loads the model with `flash_attention_2` and packs sequences without padding using FlashAttention's functions. FlashAttention's official binary for PyTorch 2.8 requires glibc 2.32, so the requirement pins a hash-checked manylinux_2_28 build of the same release for PyTorch 2.8, CUDA 12.8, and Python 3.11 from [mjun0812/flash-attention-prebuild-wheels](https://github.com/mjun0812/flash-attention-prebuild-wheels). No compiler or CUDA toolkit is needed.
+veRL's actor also needs FlashAttention: by default it loads the model with `flash_attention_2` and packs sequences without padding using FlashAttention's functions. It is installed separately because it is a compiled extension of PyTorch 2.8 and must be built against the PyTorch already installed:
+
+```bash
+python -m pip install --no-build-isolation --no-deps flash-attn==2.8.3
+```
+
+That command downloads FlashAttention's prebuilt binary, which requires glibc 2.32 or newer (`ldd --version`). On older systems, compile it locally instead: set `FLASH_ATTENTION_FORCE_BUILD=TRUE` and `CUDA_HOME` to a CUDA 12 toolkit, use GCC 9 or newer (PyTorch 2.8's minimum), and add `--no-cache-dir` so pip does not reuse the downloaded binary. `FLASH_ATTN_CUDA_ARCHS` (default `80;90;100;120`) limits the build to your GPUs' architectures.
 
 Then, from the repository directory, run:
 

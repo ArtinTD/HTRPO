@@ -1,3 +1,2 @@
 -e .
 ./vendor/verl-0.7.1+htrpo.2-py3-none-any.whl
-flash-attn @ https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.7.16/flash_attn-2.8.3%2Bcu128torch2.8-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl#sha256=388fa04187e7c3f2c4a124416560e75249548b5292198bec7859d1649572185a
