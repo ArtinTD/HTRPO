@@ -13,7 +13,7 @@ conda env create -f environment.yml
 conda activate htrpo
 ```
 
-It installs Python 3.11, CUDA 12.8's `nvcc` (torch runs `nvcc --version` whenever vLLM compiles the model), and `requirements.txt`, which includes the patched veRL wheel. To add them to an existing environment instead, run `conda env update -f environment.yml` with that environment active.
+It installs Python 3.11, CUDA 12.8's `nvcc` (torch runs `nvcc --version` whenever vLLM compiles the model), and `requirements.txt`, which includes the patched veRL wheel. To add them to an existing environment instead, run `conda env update -p <environment path> -f environment.yml`; without `-p`, conda updates the environment named in the file.
 
 The pilot does not need the flash-attn package, whose official binaries for PyTorch 2.8 require glibc 2.32. The actor uses PyTorch's attention (`sdpa`) on padded batches instead of veRL's default packed `flash_attention_2`, and the patched veRL falls back to its own PyTorch padding functions when flash-attn cannot be imported.
 
