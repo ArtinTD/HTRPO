@@ -6,11 +6,14 @@ Training uses the 5,586 level 3 through 5 problems in the MATH training split. E
 
 ## Run
 
-The pilot needs Linux x86-64, an NVIDIA GPU, the CUDA toolkit 12.8 or newer with `nvcc` on `PATH` (a prerequisite in veRL's installation guide), and Python 3.11. From the repository directory, install the dependencies, including the patched veRL wheel, into a Python 3.11 environment:
+The pilot needs Linux x86-64, an NVIDIA GPU, and conda. From the repository directory, create the environment:
 
 ```bash
-python -m pip install -r requirements.txt
+conda env create -f environment.yml
+conda activate htrpo
 ```
+
+It installs Python 3.11, CUDA 12.8's `nvcc` (torch runs `nvcc --version` whenever vLLM compiles the model), and `requirements.txt`, which includes the patched veRL wheel. To add them to an existing environment instead, run `conda env update -f environment.yml` with that environment active.
 
 The pilot does not need the flash-attn package, whose official binaries for PyTorch 2.8 require glibc 2.32. The actor uses PyTorch's attention (`sdpa`) on padded batches instead of veRL's default packed `flash_attention_2`, and the patched veRL falls back to its own PyTorch padding functions when flash-attn cannot be imported.
 

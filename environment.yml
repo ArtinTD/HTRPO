@@ -1,0 +1,10 @@
+name: htrpo
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  # nvcc alone, without compiler wrappers: torch 2.8 runs `nvcc --version` whenever vLLM compiles the model.
+  - cuda-nvcc-tools=12.8
+  - pip:
+      - -r requirements.txt
