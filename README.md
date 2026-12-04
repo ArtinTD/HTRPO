@@ -12,7 +12,13 @@ The pilot needs Linux x86-64, an NVIDIA GPU, and Python 3.11. From the repositor
 python -m pip install -r requirements.txt
 ```
 
-The pilot does not need the flash-attn package, whose official binaries for PyTorch 2.8 require glibc 2.32. The actor uses PyTorch's attention (`sdpa`) on padded batches instead of veRL's default packed `flash_attention_2`, and the patched veRL falls back to its own PyTorch padding functions when flash-attn cannot be imported.
+veRL's actor also needs FlashAttention: by default it loads the model with `flash_attention_2` and packs sequences without padding using FlashAttention's functions. It is installed separately because it is a compiled extension of PyTorch 2.8 and must be built against the PyTorch already installed:
+
+```bash
+python -m pip install --no-build-isolation --no-deps flash-attn==2.8.3
+```
+
+That command downloads FlashAttention's prebuilt binary, which requires glibc 2.32 or newer (`ldd --version`). On older systems, compile it locally instead: set `FLASH_ATTENTION_FORCE_BUILD=TRUE` and `CUDA_HOME` to a CUDA 12 toolkit, use GCC 9 or newer (PyTorch 2.8's minimum), and add `--no-cache-dir` so pip does not reuse the downloaded binary. `FLASH_ATTN_CUDA_ARCHS` (default `80;90;100;120`) limits the build to your GPUs' architectures.
 
 Then, from the repository directory, run:
 
