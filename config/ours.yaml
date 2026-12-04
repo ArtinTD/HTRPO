@@ -21,7 +21,6 @@ algorithm:
   adv_estimator: grpo
   rollout_correction:
     bypass_mode: true
-    rollout_is: null
 
 actor_rollout_ref:
   model:
@@ -45,7 +44,6 @@ actor_rollout_ref:
     name: vllm
     n: 8
     tensor_model_parallel_size: 1
-    load_format: dummy
     layered_summon: true
     calculate_log_probs: true
     logprobs_mode: raw_logprobs
@@ -58,6 +56,7 @@ ray_kwargs:
   ray_init:
     runtime_env:
       env_vars:
+        ROCR_VISIBLE_DEVICES: ""  # NVIDIA workers use Ray's CUDA_VISIBLE_DEVICES.
         HTRPO_FEATURES: ${trainer.default_local_dir}/features.pt
 
 trainer:
