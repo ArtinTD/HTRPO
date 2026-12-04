@@ -1,0 +1,171 @@
+diff --git a/verl/experimental/agent_loop/agent_loop.py b/verl/experimental/agent_loop/agent_loop.py
+index 8879960..4284564 100644
+--- a/verl/experimental/agent_loop/agent_loop.py
++++ b/verl/experimental/agent_loop/agent_loop.py
+@@ -563,6 +563,8 @@ class AgentLoopWorker:
+                 dataset_cls=self.dataset_cls,
+                 data_config=DictConfigWrap(self.config.data),
+             )
++            if "htrpo_slot" in kwargs:
++                sampling_params = dict(sampling_params, htrpo_slot=int(kwargs["htrpo_slot"]))
+             output: AgentLoopOutput = await agent_loop.run(sampling_params, **kwargs)
+             return await self._agent_loop_postprocess(output, **kwargs)
+ 
+diff --git a/verl/trainer/ppo/ray_trainer.py b/verl/trainer/ppo/ray_trainer.py
+index e178ffc..77c63bc 100644
+--- a/verl/trainer/ppo/ray_trainer.py
++++ b/verl/trainer/ppo/ray_trainer.py
+@@ -1311,6 +1311,25 @@ class RayPPOTrainer:
+                 gen_batch_output = gen_batch.repeat(
+                     repeat_times=self.config.actor_rollout_ref.rollout.n, interleave=True
+                 )
++                rollout = self.config.actor_rollout_ref.rollout
++                processors = (rollout.engine_kwargs.get("vllm") or {}).get("logits_processors") or []
++                design_sampling = "htrpo.processor:DesignProcessor" in processors
++                if design_sampling:
++                    from htrpo.verl_hooks import attach_weights, choose_slots
++
++                    if rollout.tensor_model_parallel_size != 1 or rollout.name != "vllm":
++                        raise ValueError("The pilot uses veRL's vLLM rollout with TP=1")
++                    if rollout.logprobs_mode != "raw_logprobs" or not rollout.calculate_log_probs:
++                        raise ValueError("The GRPO anchor must be the raw rollout-policy log probability")
++                    correction = self.config.algorithm.rollout_correction
++                    if correction.rollout_is is not None or correction.rollout_rs is not None:
++                        raise ValueError("Do not combine the group sampling weight with automatic rollout correction")
++                    if not correction.bypass_mode or not self.config.actor_rollout_ref.actor.use_rollout_log_probs:
++                        raise ValueError("Use the raw rollout anchor with the native weighted loss")
++                    slots = choose_slots(
++                        len(gen_batch_output), rollout.n, rollout.response_length, rollout.get("seed", 0), self.global_steps
++                    )
++                    gen_batch_output.non_tensor_batch["htrpo_slot"] = slots
+ 
+                 is_last_step = self.global_steps >= self.total_training_steps
+                 with marked_timer("step", timing_raw):
+@@ -1319,6 +1338,8 @@ class RayPPOTrainer:
+                         if curr_step_profile:
+                             self.async_rollout_manager.start_profile()
+                         gen_batch_output = self.async_rollout_manager.generate_sequences(gen_batch_output)
++                        if design_sampling:
++                            metrics.update(attach_weights(gen_batch_output, slots, rollout.n))
+                         self.checkpoint_manager.sleep_replicas()
+                         if curr_step_profile:
+                             self.async_rollout_manager.stop_profile()
+@@ -1391,7 +1412,11 @@ class RayPPOTrainer:
+                     #   Note: π_old computed once per data batch, serves as stable reference during mini-batch updates
+                     rollout_corr_config = self.config.algorithm.get("rollout_correction", None)
+                     bypass_recomputing_logprobs = rollout_corr_config and rollout_corr_config.get("bypass_mode", False)
+-                    if bypass_recomputing_logprobs:  # Use `rollout_log_probs`
++                    fixed_head = self.config.actor_rollout_ref.model.get("lora", {}).get("fixed_output_features", False)
++                    if bypass_recomputing_logprobs and fixed_head and self.config.actor_rollout_ref.actor.use_rollout_log_probs:
++                        # Use vLLM's raw probabilities without replacing vanilla/DPPO with the bypass loss.
++                        batch.batch["old_log_probs"] = batch.batch["rollout_log_probs"]
++                    elif bypass_recomputing_logprobs:
+                         from verl.trainer.ppo.rollout_corr_helper import apply_bypass_mode
+ 
+                         apply_bypass_mode(
+diff --git a/verl/workers/engine/fsdp/transformer_impl.py b/verl/workers/engine/fsdp/transformer_impl.py
+index c7974ce..ac185b1 100644
+--- a/verl/workers/engine/fsdp/transformer_impl.py
++++ b/verl/workers/engine/fsdp/transformer_impl.py
+@@ -269,7 +269,9 @@ class FSDPEngine(BaseEngine):
+         return module
+ 
+     def _build_lora_module(self, module):
+-        module.enable_input_require_grads()
++        fixed_head = self.model_config.lora.get("fixed_output_features", False)
++        if not fixed_head:
++            module.enable_input_require_grads()
+ 
+         lora_adapter_path = getattr(self.model_config, "lora_adapter_path", None)
+         if lora_adapter_path is not None:
+@@ -299,6 +301,11 @@ class FSDPEngine(BaseEngine):
+             }
+             module = get_peft_model(module, LoraConfig(**lora_config))
+ 
++        if fixed_head:
++            head = module.get_output_embeddings()
++            if lora_adapter_path is None or module.config.tie_word_embeddings:
++                raise ValueError("Expected a prepared adapter and an untied output head")
++            head.lora_B["default"].weight.requires_grad_(False)
+         return module
+ 
+     def _build_fsdp_module(self, module):
+@@ -735,7 +742,14 @@ class FSDPEngine(BaseEngine):
+         merge_lora = self.model_config.lora.get("merge", False)
+ 
+         peft_model = getattr(self.module, "_fsdp_wrapped_module", self.module)
+-        if hasattr(peft_model, "peft_config"):  # LoRA
++        if self.model_config.lora.get("fixed_output_features", False) and base_sync_done:
++            # Only the untied output projection changed since the safetensors checkpoint.
++            from htrpo.model import rollout_head_weight
++
++            if not merge_lora:
++                raise ValueError("The fixed output head uses merged rollout weights")
++            params = {"lm_head.weight": rollout_head_weight(peft_model.get_output_embeddings())}
++        elif hasattr(peft_model, "peft_config"):  # LoRA
+             if not merge_lora:
+                 peft_config = peft_model.peft_config.get("default", None)
+                 params = collect_lora_params(
+diff --git a/verl/workers/rollout/vllm_rollout/utils.py b/verl/workers/rollout/vllm_rollout/utils.py
+index 5754f17..58f20cc 100644
+--- a/verl/workers/rollout/vllm_rollout/utils.py
++++ b/verl/workers/rollout/vllm_rollout/utils.py
+@@ -152,6 +152,11 @@ class vLLMColocateWorkerExtension:
+         # patch weight loader to support MoE model
+         patch_vllm_moe_model_weight_loader(self.model_runner.model)
+ 
++    def htrpo_weight(self, request_id, token):
++        from htrpo.processor import intervention_weight
++
++        return intervention_weight(request_id, token)
++
+     def update_weights_from_ipc(self, peft_config: dict = None, base_sync_done=False, use_shm: bool = False):
+         """Update the weights of the rollout model."""
+         from vllm.platforms import current_platform
+diff --git a/verl/workers/rollout/vllm_rollout/vllm_async_server.py b/verl/workers/rollout/vllm_rollout/vllm_async_server.py
+index b58d96b..6505d4a 100644
+--- a/verl/workers/rollout/vllm_rollout/vllm_async_server.py
++++ b/verl/workers/rollout/vllm_rollout/vllm_async_server.py
+@@ -545,6 +545,11 @@ class vLLMHttpServer:
+             f"max_tokens {max_tokens} exceeds available context space {max_possible_tokens}"
+         )
+         sampling_params["logprobs"] = 0 if sampling_params.pop("logprobs", False) else None
++        slot = sampling_params.pop("htrpo_slot", None)
++        if slot is not None and slot >= 0:
++            sampling_params["extra_args"] = dict(
++                sampling_params.get("extra_args") or {}, record_id=request_id, intervention=slot
++            )
+         sampling_params.setdefault("repetition_penalty", self.config.get("repetition_penalty", 1.0))
+         sampling_params = SamplingParams(max_tokens=max_tokens, **sampling_params)
+         prompt_ids = qwen2_5_vl_dedup_image_tokens(prompt_ids, self.model_config.processor)
+@@ -581,6 +586,12 @@ class vLLMHttpServer:
+         assert final_res is not None
+ 
+         token_ids = final_res.outputs[0].token_ids
++        extra_fields = {"global_steps": self.global_steps}
++        if slot is not None:
++            weight = 1.0
++            if 0 <= slot < len(token_ids):
++                (weight,) = await self.engine.collective_rpc("htrpo_weight", args=(request_id, token_ids[slot]))
++            extra_fields["htrpo_weight"] = weight
+         log_probs = None
+         if sampling_params.logprobs is not None:
+             log_probs = [logprobs[token_ids[i]].logprob for i, logprobs in enumerate(final_res.outputs[0].logprobs)]
+@@ -609,7 +620,7 @@ class vLLMHttpServer:
+             routed_experts=routed_experts,
+             stop_reason=stop_reason,
+             num_preempted=num_preempted,
+-            extra_fields={"global_steps": self.global_steps},
++            extra_fields=extra_fields,
+         )
+ 
+     async def wake_up(self):
+@@ -633,7 +644,7 @@ class vLLMHttpServer:
+         if self.rollout_mode == RolloutMode.HYBRID:
+             # Don't use engine.sleep(level=2) here
+             # lora only update adapter weights, so set sleep level to 1
+-            if self.lora_as_adapter:
++            if self.lora_as_adapter or self.model_config.lora.get("fixed_output_features", False):
+                 sleep_level = 1
+             else:
+                 sleep_level = 2
