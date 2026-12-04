@@ -6,14 +6,19 @@ Training uses the 5,586 level 3 through 5 problems in the MATH training split. E
 
 ## Run on Hyak
 
-From the repository directory:
+From the repository directory, with the usual Hugging Face cache exports and Python 3.11, install into a fresh virtual environment and prepare the data and model on CPU:
 
 ```bash
-bash setup-pilot.sh
-sbatch pilot.slurm ours
+python3.11 -m venv .venv && source .venv/bin/activate && python -m pip install -r requirements-pilot.txt && git -C "$VIRTUAL_ENV/src/verl" apply "$PWD/verl-0.7.1.patch" && python -m pip install --no-build-isolation flash-attn==2.8.3 && python -m htrpo.prepare_pilot /gscratch/scrubbed/artin/HTRPO/pilot
 ```
 
-Setup creates or reuses `/gscratch/cse/artin/envs/policy-po`, installs the pinned veRL patch, and prepares the model and data on CPU under `/gscratch/scrubbed/artin/HTRPO/pilot`. The Linux environment needs a CUDA toolkit compatible with the PyTorch 2.8 wheel if FlashAttention must be built from source. Training runs only inside a Slurm allocation. Use `grpo` or `dppo` instead of `ours` for a baseline; no baseline launches automatically.
+Inside your GPU allocation, with the same environment activated, run:
+
+```bash
+python -m verl.trainer.main_ppo --config-path "$PWD/config" --config-name ours
+```
+
+If FlashAttention must be built from source, installation needs a CUDA toolkit compatible with the PyTorch 2.8 wheel.
 
 ## What changes
 

@@ -1,0 +1,4 @@
+-e .
+-e git+https://github.com/verl-project/verl.git@bec9ef74768dd201881cd4e54cd0385e87caae27#egg=verl
+ninja
+packaging

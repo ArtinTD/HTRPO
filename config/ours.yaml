@@ -1,0 +1,69 @@
+defaults:
+  - ppo_trainer
+  - _self_
+
+hydra:
+  searchpath: [pkg://verl.trainer.config]
+
+pilot_dir: /gscratch/scrubbed/artin/HTRPO/pilot
+data:
+  train_files: ${pilot_dir}/train.parquet
+  val_files: ${pilot_dir}/math500.parquet
+  train_batch_size: 16
+  max_prompt_length: 1024
+  max_response_length: 8192
+  filter_overlong_prompts: true
+
+algorithm:
+  adv_estimator: grpo
+  rollout_correction:
+    bypass_mode: true
+    rollout_is: null
+
+actor_rollout_ref:
+  model:
+    path: ${pilot_dir}/base
+    lora_adapter_path: ${pilot_dir}/adapter
+    lora_rank: 16
+    target_modules: [lm_head]
+    lora: {fixed_output_features: true, merge: true}
+    enable_gradient_checkpointing: false
+  actor:
+    strategy: fsdp2
+    fsdp_config: {strategy: fsdp2, model_dtype: bf16}
+    use_dynamic_bsz: true
+    ppo_mini_batch_size: 4
+    clip_ratio_high: 0.28
+    clip_ratio_c: 10000
+    loss_agg_mode: seq-mean-token-sum-norm
+    loss_scale_factor: ${data.max_response_length}
+    use_rollout_log_probs: true
+  rollout:
+    name: vllm
+    n: 8
+    tensor_model_parallel_size: 1
+    load_format: safetensors
+    layered_summon: true
+    calculate_log_probs: true
+    logprobs_mode: raw_logprobs
+    engine_kwargs:
+      vllm:
+        logits_processors: ["htrpo.processor:DesignProcessor"]
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:
+        HTRPO_FEATURES: ${pilot_dir}/features.pt
+
+trainer:
+  use_legacy_worker_impl: disable
+  n_gpus_per_node: ${oc.decode:${oc.env:SLURM_GPUS_ON_NODE}}
+  project_name: HTRPO
+  experiment_name: ours
+  logger: [console]
+  default_local_dir: ${pilot_dir}/runs/ours-${oc.env:SLURM_JOB_ID}
+  val_before_train: false
+  total_training_steps: 25
+  test_freq: 25
+  save_freq: 25
