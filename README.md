@@ -12,7 +12,7 @@ The pilot needs Linux x86-64, an NVIDIA GPU, and Python 3.11. From the repositor
 python -m pip install -r requirements.txt
 ```
 
-veRL's actor also needs FlashAttention, which is installed separately because it is a compiled extension of PyTorch 2.8:
+veRL's actor also needs FlashAttention: by default it loads the model with `flash_attention_2` and packs sequences without padding using FlashAttention's functions. It is installed separately because it is a compiled extension of PyTorch 2.8 and must be built against the PyTorch already installed:
 
 ```bash
 python -m pip install --no-build-isolation --no-deps flash-attn==2.8.3
@@ -38,6 +38,8 @@ python -m htrpo.train trainer.experiment_name=dppo actor_rollout_ref.rollout.eng
 ```
 
 Each run writes checkpoints and the sampler's token features to veRL's default `checkpoints/HTRPO/<experiment_name>`. veRL resumes from the latest checkpoint there; pass `trainer.resume_mode=disable` or a new `trainer.experiment_name` to start over.
+
+The tests need pytest, which training does not: `python -m pip install -e '.[test]' && python -m pytest`.
 
 ## What changes
 
