@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import hydra
 from datasets import concatenate_datasets, load_dataset
 from huggingface_hub import snapshot_download
+from omegaconf import OmegaConf
 
 
 def math_split(training):
@@ -54,6 +55,8 @@ def main(config):
     from verl.trainer.main_ppo import main as train
 
     load_inputs(config)
+    # veRL copies ray_kwargs out of the config without resolving it, so resolve interpolations first.
+    OmegaConf.resolve(config)
     train(config)
 
 
