@@ -5,15 +5,13 @@ defaults:
 hydra:
   searchpath: [pkg://verl.trainer.config]
 
-pilot_dir: /gscratch/scrubbed/artin/HTRPO/pilot
 model_revision: ea980cb0a6c2ae4b936e82123acc929f1cec04c1
 data:
-  train_files: ${pilot_dir}/train.parquet
-  val_files: ${pilot_dir}/math500.parquet
+  train_files: data/train.parquet
+  val_files: data/math500.parquet
   train_batch_size: 16
-  max_prompt_length: 1024
+  max_prompt_length: 2048
   max_response_length: 8192
-  filter_overlong_prompts: true
   apply_chat_template_kwargs:
     chat_template: &prompt "{% for m in messages %}{{ m['content'] }}{% endfor %}{{ '\\n\\nSolution:\\n' }}"
 
@@ -32,7 +30,7 @@ actor_rollout_ref:
     enable_gradient_checkpointing: false
   actor:
     strategy: fsdp2
-    fsdp_config: {strategy: fsdp2, model_dtype: bf16}
+    fsdp_config: {strategy: fsdp2}
     use_dynamic_bsz: true
     ppo_mini_batch_size: 4
     clip_ratio_high: 0.28
@@ -44,7 +42,6 @@ actor_rollout_ref:
     name: vllm
     n: 8
     tensor_model_parallel_size: 1
-    layered_summon: true
     calculate_log_probs: true
     logprobs_mode: raw_logprobs
     engine_kwargs:
@@ -61,11 +58,10 @@ ray_kwargs:
 
 trainer:
   use_legacy_worker_impl: disable
-  n_gpus_per_node: ${oc.decode:${oc.env:SLURM_GPUS_ON_NODE}}
+  n_gpus_per_node: 1
   project_name: HTRPO
   experiment_name: ours
   logger: [console]
-  default_local_dir: ${pilot_dir}/runs/ours-${oc.env:SLURM_JOB_ID}
   val_before_train: false
   total_training_steps: 25
   test_freq: 25

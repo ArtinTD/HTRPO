@@ -1,5 +1,4 @@
 import math
-from unittest.mock import patch
 
 import pytest
 import torch
@@ -7,7 +6,7 @@ from peft import PeftModel
 from safetensors.torch import load_file
 from transformers import Qwen2Config, Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
-from htrpo.model import chosen_logprobs, create_adapter, hidden_states, rollout_head_weight
+from htrpo.model import create_adapter, rollout_head_weight
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -150,7 +149,7 @@ def test_exact_linear_logits_and_centered_feature_gradient(architecture, tied):
     labels = torch.tensor([3, 11, 19, 2])
     logits = hidden.detach() @ head.weight.T + (hidden.detach() @ adapter.T) @ features.T
     torch.testing.assert_close(head(hidden.detach()), logits, rtol=1e-6, atol=1e-7)
-    selected = chosen_logprobs(model, hidden, labels)
+    selected = head(hidden.detach()).float().log_softmax(-1).gather(1, labels[:, None]).squeeze(1)
     expected = logits.log_softmax(-1).gather(1, labels[:, None]).squeeze(1)
     assert selected.dtype == torch.float32
     torch.testing.assert_close(selected, expected, rtol=1e-6, atol=1e-6)
@@ -163,95 +162,6 @@ def test_exact_linear_logits_and_centered_feature_gradient(architecture, tied):
     selected.sum().backward()
     assert hidden.grad is None
     assert all(parameter.grad is None for parameter in model.parameters() if parameter is not adapter)
-
-
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-@pytest.mark.parametrize("microbatchsize", [1, 2, 3])
-def test_cached_prefixes_right_padding_eos_and_no_head(architecture, dtype, microbatchsize):
-    model, _ = create_adapter(make_model(architecture, dtype=dtype, dropout=0.3), rank=3, seed=17)
-    prompts = [[1, 5, 2, 7], [1], [1, 6], [1, 10, 13]]
-    completions = [[11, 12, 2], [2], [15, 16, 17, 2], []]
-    backbone = model.get_base_model().base_model
-    model.train()
-    backbone.layers[0].eval()
-    modes = [module.training for module in backbone.modules()]
-    calls = []
-
-    def inspect_batch(module, args, kwargs):
-        assert not torch.is_grad_enabled()
-        assert not any(child.training for child in module.modules())
-        assert kwargs["use_cache"] is False
-        assert kwargs["output_hidden_states"] is False
-        calls.append((kwargs["input_ids"].clone(), kwargs["attention_mask"].clone()))
-
-    hook = backbone.register_forward_pre_hook(inspect_batch, with_kwargs=True)
-    try:
-        with patch.object(model.get_output_embeddings(), "forward", side_effect=AssertionError("head called")):
-            cached = hidden_states(model, prompts, completions, pad_token_id=2, microbatchsize=microbatchsize)
-    finally:
-        hook.remove()
-    assert [module.training for module in backbone.modules()] == modes
-    assert model.training
-    assert len(calls) == math.ceil(len(prompts) / microbatchsize)
-    for batch, (ids, mask) in enumerate(calls):
-        start = batch * microbatchsize
-        for row in range(len(ids)):
-            sequence = prompts[start + row] + completions[start + row][:-1]
-            assert ids[row, :len(sequence)].tolist() == sequence
-            assert mask[row, :len(sequence)].all()
-            assert not mask[row, len(sequence):].any()
-            assert (ids[row, len(sequence):] == 2).all()
-
-    model.eval()
-    with torch.no_grad():
-        for prompt, completion, states in zip(prompts, completions, cached):
-            full = model(torch.tensor([prompt + completion]), output_hidden_states=True, use_cache=False)
-            expected = full.hidden_states[-1][0, len(prompt) - 1:len(prompt) + len(completion) - 1]
-            assert states.shape == (len(completion), 32)
-            assert states.dtype == torch.bfloat16 and states.device.type == "cpu"
-            assert not states.requires_grad and states.grad_fn is None
-            assert states.untyped_storage().nbytes() == states.numel() * states.element_size()
-            torch.testing.assert_close(states, expected.to(torch.bfloat16), rtol=0.01, atol=0.008)
-    repeated = hidden_states(model, prompts, completions, pad_token_id=2, microbatchsize=1)
-    for actual, expected in zip(cached, repeated):
-        torch.testing.assert_close(actual, expected, rtol=0.01, atol=0.008)
-
-
-@pytest.mark.parametrize("tied", [False, True])
-def test_bf16_cached_scores_gradients_and_optimizer_match_full_forward(architecture, tied):
-    model, features = create_adapter(make_model(architecture, tied=tied, dtype=torch.bfloat16), rank=5, seed=31)
-    set_nonzero_adapter(model)
-    head = model.get_output_embeddings()
-    adapter = head.lora_A["default"].weight
-    frozen = {name: value.detach().clone() for name, value in model.named_parameters() if not value.requires_grad}
-    prompt, completion = [1, 5, 7], [10, 11, 2]
-    labels = torch.tensor(completion)
-    cached = hidden_states(model, [prompt], [completion], pad_token_id=2)[0]
-    logits = model(torch.tensor([prompt + completion]), use_cache=False).logits[0, len(prompt) - 1:-1].float()
-    expected = logits.log_softmax(-1).gather(1, labels[:, None]).squeeze(1)
-    expected_gradient = torch.autograd.grad(expected.sum(), adapter)[0]
-    selected = chosen_logprobs(model, cached, completion)
-    chunked = torch.cat([chosen_logprobs(model, cached[i:i + 1], labels[i:i + 1]) for i in range(len(labels))])
-    assert selected.dtype == torch.float32
-    torch.testing.assert_close(selected, expected, rtol=1e-6, atol=1e-6)
-    torch.testing.assert_close(chunked, expected, rtol=1e-6, atol=1e-6)
-    actual_gradient = torch.autograd.grad(selected.sum(), adapter)[0]
-    chunked_gradient = torch.autograd.grad(chunked.sum(), adapter)[0]
-    torch.testing.assert_close(actual_gradient, expected_gradient, rtol=1e-5, atol=2e-7)
-    torch.testing.assert_close(chunked_gradient, expected_gradient, rtol=1e-5, atol=2e-7)
-    assert actual_gradient.norm() > 0
-    before = adapter.detach().clone()
-    optimizer = torch.optim.SGD([parameter for parameter in model.parameters() if parameter.requires_grad], lr=0.1)
-    (-chosen_logprobs(model, cached, labels).mean()).backward()
-    optimizer.step()
-    assert not torch.equal(adapter, before)
-    for name, parameter in model.named_parameters():
-        if name in frozen:
-            assert parameter.grad is None
-            torch.testing.assert_close(parameter, frozen[name], rtol=0, atol=0)
-    torch.testing.assert_close(head.lora_B["default"].weight, features, rtol=0, atol=0)
-    after = hidden_states(model, [prompt], [completion], pad_token_id=2)[0]
-    torch.testing.assert_close(after, cached, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("tied", [False, True])
@@ -275,18 +185,7 @@ def test_invalid_rank(architecture, rank):
         create_adapter(make_model(architecture), rank=rank)
 
 
-def test_invalid_batches_and_empty_inputs(architecture):
+def test_rejects_model_with_adapter(architecture):
     model, _ = create_adapter(make_model(architecture))
     with pytest.raises(ValueError, match="base model"):
         create_adapter(model)
-    with pytest.raises(ValueError, match="same length"):
-        hidden_states(model, [[1]], [], 2)
-    with pytest.raises(ValueError, match="nonempty"):
-        hidden_states(model, [[]], [[2]], 2)
-    for size in (0, -1, 1.5, True):
-        with pytest.raises(ValueError, match="microbatchsize"):
-            hidden_states(model, [[1]], [[2]], 2, microbatchsize=size)
-    assert hidden_states(model, [], [], 2) == []
-    assert chosen_logprobs(model, torch.empty(0, 32, dtype=torch.bfloat16), []).shape == (0,)
-    with pytest.raises(ValueError, match="labels"):
-        chosen_logprobs(model, torch.zeros(2, 32), [2])

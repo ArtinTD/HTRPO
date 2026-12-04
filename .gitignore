@@ -4,5 +4,6 @@ __pycache__/
 .venv/
 runs/
 data/
+checkpoints/
 slurm-*.out
 .DS_Store
